@@ -74,6 +74,18 @@ document
   .getElementById("btn-quit")
   .addEventListener("click", () => invoke("quit_app").catch(showError));
 
+const countdownEl = document.getElementById("countdown");
+const bottombarEl = document.getElementById("bottombar");
+
+/** 渲染全局倒计时：未传 -t 时底部条为空，否则显示纯秒数（归零后停在 0 并变绿） */
+function renderCountdown(snap) {
+  countdownEl.textContent = snap.active ? String(snap.remaining_secs) : "";
+  bottombarEl.classList.toggle(
+    "done",
+    snap.active && snap.remaining_secs === 0
+  );
+}
+
 function showError(err) {
   console.error("fullme:", err);
 }
@@ -81,6 +93,10 @@ function showError(err) {
 // 先注册监听，再拉取快照，避免错过事件
 listen("tabs-updated", (e) => render(e.payload)).catch(showError);
 listen("window-mode-updated", (e) => renderMode(e.payload)).catch(showError);
+listen("countdown-updated", (e) => renderCountdown(e.payload)).catch(showError);
 invoke("get_tabs")
   .then(render)
+  .catch(showError);
+invoke("get_countdown")
+  .then(renderCountdown)
   .catch(showError);

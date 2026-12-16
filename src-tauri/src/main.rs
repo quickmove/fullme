@@ -1,12 +1,14 @@
-//! fullme —— 右下角 320x160 多页签小浏览器（内容区 320x136）
+//! fullme —— 右下角 320x184 多页签小浏览器（页签栏 24 + 内容区 136 + 底部倒计时条 24）
 //!
 //! - `fullme [url]...`：首次启动打开窗口并创建页签；已在运行时转发给现有实例追加页签
+//! - `fullme -t <秒数>`：启动/重置全局底部倒计时（与页签无关）
 //! - 页签池默认 3 个，FIFO：池满时先关闭最旧页签
 //! - 平台：macOS / Windows（Unix 与 Windows 分支以 cfg 分隔，见 spawn_daemon）
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[macro_use]
 mod log;
+mod countdown;
 mod tabs;
 mod window_mode;
 
@@ -23,20 +25,55 @@ use tauri::{AppHandle, Manager};
 use tabs::add_tab;
 
 const USAGE: &str = "\
-fullme —— 右下角 320x160 多页签小浏览器
+fullme —— 右下角 320x184 多页签小浏览器
 
 用法:
   fullme [url]...   打开窗口并创建页签；窗口已存在时追加为新页签
                     页签池默认 3 个，超出时 FIFO 关闭最旧页签
 
 选项:
+  -t <秒数>         启动/重置全局底部倒计时（不传则底部条为空）
   -h, --help        显示本帮助
   -V, --version     显示版本
 ";
 
-/// 取出位置参数（跳过 `-` 开头的选项）
-fn positional_urls<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
-    args.into_iter().filter(|a| !a.starts_with('-')).collect()
+/// 解析后的命令行参数
+#[derive(Default)]
+struct Cli {
+    /// `-t <秒数>`：启动/重置全局倒计时
+    timer_secs: Option<u64>,
+    /// 位置参数（URL）
+    urls: Vec<String>,
+}
+
+/// 解析参数：识别 `-t <秒数>`（也支持 `-t=<秒数>`），其余 `-` 开头选项忽略，
+/// 非选项作为 URL。注意 `-t` 的值必须被消费，不能落进 URL 列表。
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
+    let mut cli = Cli::default();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let secs_str = if arg == "-t" {
+            Some(
+                iter.next()
+                    .ok_or_else(|| "选项 -t 缺少秒数".to_string())?,
+            )
+        } else if let Some(v) = arg.strip_prefix("-t=") {
+            Some(v.to_string())
+        } else {
+            None
+        };
+        if let Some(v) = secs_str {
+            let secs = v
+                .parse::<u64>()
+                .map_err(|_| format!("无效的倒计时秒数: {v}"))?;
+            cli.timer_secs = Some(secs);
+        } else if arg.starts_with('-') {
+            // 其它选项（-h/-V 已在入口处理）忽略
+        } else {
+            cli.urls.push(arg);
+        }
+    }
+    Ok(cli)
 }
 
 // ---------------------------------------------------------------------------
@@ -209,6 +246,15 @@ fn main() {
         return;
     }
 
+    // 启动器阶段先校验参数，错误直接反馈给调用方（不启动 GUI）
+    let cli = match parse_args(args.clone()) {
+        Ok(cli) => cli,
+        Err(e) => {
+            eprintln!("fullme: {e}");
+            std::process::exit(1);
+        }
+    };
+
     let is_daemon = std::env::var_os("FULLME_DAEMON").is_some();
     let is_foreground = std::env::var_os("FULLME_FOREGROUND").is_some();
 
@@ -237,8 +283,18 @@ fn main() {
         // 单实例：第二次执行 fullme 时，参数转发给已运行实例并退出本次进程
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             flog!("fullme: [callback] 收到第二个实例参数: {:?}", argv);
+            let cli = match parse_args(argv.into_iter().skip(1)) {
+                Ok(cli) => cli,
+                Err(e) => {
+                    flog!("fullme: 参数解析失败: {e}");
+                    Cli::default()
+                }
+            };
             reveal_window(app);
-            for url in positional_urls(argv.into_iter().skip(1)) {
+            if let Some(secs) = cli.timer_secs {
+                countdown::start(app, secs);
+            }
+            for url in cli.urls {
                 if let Err(e) = add_tab(app, &url) {
                     flog!("fullme: 打开 {url} 失败: {e}");
                 }
@@ -251,6 +307,7 @@ fn main() {
             tabs::reload_active,
             tabs::quit_app,
             window_mode::toggle_window_mode,
+            countdown::get_countdown,
         ])
         .setup(move |app| {
             flog!("fullme: [t+{:?}] setup 开始", started.elapsed());
@@ -267,9 +324,14 @@ fn main() {
             tabs::set_main_window(&window);
             // 模式循环监听：正常空闲 3 分钟 → 缩小；缩小 20 分钟 → 恢复（新建页签/刷新会重置）
             window_mode::spawn_idle_watch(app.handle().clone());
+            // 全局倒计时：启动监听线程，并按首次启动参数决定是否开始倒计时
+            countdown::spawn_watch(app.handle().clone());
+            if let Some(secs) = cli.timer_secs {
+                countdown::start(app.handle(), secs);
+            }
             flog!("fullme: [t+{:?}] 窗口就绪", started.elapsed());
 
-            let urls = positional_urls(std::env::args().skip(1));
+            let urls = cli.urls;
             let mut opened = 0usize;
             for url in urls {
                 match add_tab(app.handle(), &url) {

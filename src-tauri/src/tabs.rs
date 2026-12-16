@@ -1,8 +1,8 @@
 //! 页签池：默认容量 3，FIFO —— 池满时关闭最旧页签，新页签入池并置为活动页签。
 //!
 //! 窗口结构：
-//! - 主 webview（窗口自带）渲染顶部 24px 页签栏
-//! - 每个页签是一个 `add_child` 出来的子 webview，占据 y=24 以下 240x96 的内容区，
+//! - 主 webview（窗口自带）渲染顶部 24px 页签栏与底部 24px 全局倒计时条
+//! - 每个页签是一个 `add_child` 出来的子 webview，占据 y=24 起 320x136 的内容区，
 //!   通过 show/hide 切换，互不重叠
 use std::sync::{Mutex, OnceLock};
 
@@ -19,12 +19,15 @@ use crate::window_mode;
 pub const POOL_SIZE: usize = 3;
 /// 窗口逻辑尺寸
 pub const WINDOW_WIDTH: f64 = 320.0;
-pub const WINDOW_HEIGHT: f64 = 160.0;
+/// 正常高度 = 页签栏 24 + 内容区 136 + 底部倒计时条 24
+pub const WINDOW_HEIGHT: f64 = 184.0;
 /// 页签栏高度（主 webview 内容）
 const TAB_BAR_HEIGHT: f64 = 24.0;
+/// 底部倒计时条高度（与页签栏同高，主 webview 内容）
+const BOTTOM_BAR_HEIGHT: f64 = 24.0;
 /// 子 webview（内容区）相对窗口的纵向偏移与高度
 const CONTENT_TOP: f64 = TAB_BAR_HEIGHT;
-const CONTENT_HEIGHT: f64 = WINDOW_HEIGHT - TAB_BAR_HEIGHT;
+const CONTENT_HEIGHT: f64 = WINDOW_HEIGHT - TAB_BAR_HEIGHT - BOTTOM_BAR_HEIGHT;
 
 /// 发给前端的页签信息
 #[derive(Clone, Serialize)]
